@@ -409,22 +409,60 @@ class QuickSearchExt:
 
 	# ------------------------------------------------------------ place
 
+	@staticmethod
+	def moveTo(node, x, y):
+		"""Move node to (x, y) and its docked operators with it.
+
+		Setting a position from Python moves only that operator; anything
+		docked to it (a GLSL TOP's shader DATs, a Timer CHOP's callbacks...)
+		would stay where it was created, at the network's origin.
+		"""
+		dx, dy = x - node.nodeX, y - node.nodeY
+		node.nodeX, node.nodeY = x, y
+		for d in node.docked:
+			d.nodeX += dx
+			d.nodeY += dy
+
+	@staticmethod
+	def footprint(node):
+		"""Rectangles (x, y, w, h) of node and its docked operators,
+		relative to node's position."""
+		rects = [(0, 0, node.nodeWidth, node.nodeHeight)]
+		for d in node.docked:
+			rects.append((d.nodeX - node.nodeX, d.nodeY - node.nodeY, d.nodeWidth, d.nodeHeight))
+		return rects
+
 	def placeBeside(self, node, source):
 		"""Put node to the right of source, level with it.
 
-		If that spot is taken (a second branch from the same operator), step
-		down until the node overlaps nothing.
+		The node and its docked operators are kept clear of the source's
+		docked operators. If that spot is taken (a second branch from the
+		same operator), step down until nothing overlaps.
 		"""
-		x = source.nodeX + source.nodeWidth + GAP_X
+		group = [source] + list(source.docked)
+		x = max(c.nodeX + c.nodeWidth for c in group) + GAP_X
 		y = source.nodeCenterY - node.nodeHeight / 2
-		others = [c for c in self.target.children if c is not node]
+		mine = self.footprint(node)
+		top = max(ry + rh for _, ry, _, rh in mine)
+		bottom = min(ry for _, ry, _, _ in mine)
+		step = top - bottom + GAP_Y
+		skip = {node.id} | {d.id for d in node.docked}
+		others = [c for c in self.target.children if c.id not in skip]
+
+		def free(x, y):
+			for rx, ry, rw, rh in mine:
+				ax, ay = x + rx, y + ry
+				for c in others:
+					if (ax < c.nodeX + c.nodeWidth and c.nodeX < ax + rw
+							and ay < c.nodeY + c.nodeHeight and c.nodeY < ay + rh):
+						return False
+			return True
+
 		for _ in range(50):
-			if not any(x < c.nodeX + c.nodeWidth and c.nodeX < x + node.nodeWidth
-					and y < c.nodeY + c.nodeHeight and c.nodeY < y + node.nodeHeight
-					for c in others):
+			if free(x, y):
 				break
-			y -= node.nodeHeight + GAP_Y
-		node.nodeX, node.nodeY = x, y
+			y -= step
+		self.moveTo(node, x, y)
 
 	def Place(self):
 		if not self.results or self.family is None or self.target is None:
@@ -444,7 +482,8 @@ class QuickSearchExt:
 				if wire and source.outputConnectors and node.inputConnectors:
 					node.inputConnectors[0].connect(source.outputConnectors[0])
 			else:
-				node.nodeCenterX, node.nodeCenterY = self.nodePos
+				cx, cy = self.nodePos
+				self.moveTo(node, cx - node.nodeWidth / 2, cy - node.nodeHeight / 2)
 			for c in self.target.selectedChildren:
 				c.selected = False
 			node.selected = True
